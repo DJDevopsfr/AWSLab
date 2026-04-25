@@ -1,1 +1,260 @@
-Test
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Combined Launch Template and Auto Scaling Group for WordPress on Amazon Linux in us-east-1 using free-tier eligible t3.micro",
+
+  "Parameters": {
+    "SSHLocation": {
+      "Description": "The IP address range that can be used to SSH to the EC2 instances",
+      "Type": "String",
+      "MinLength": "9",
+      "MaxLength": "18",
+      "Default": "0.0.0.0/0",
+      "AllowedPattern": "(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})/(\\d{1,2})",
+      "ConstraintDescription": "must be a valid IP CIDR range of the form x.x.x.x/x."
+    },
+    "InstanceType": {
+      "Description": "EC2 instance type",
+      "Type": "String",
+      "Default": "t3.micro",
+      "AllowedValues": [
+        "t3.micro"
+      ]
+    },
+    "KeyName": {
+      "Description": "Name of an existing EC2 KeyPair to enable SSH access",
+      "Type": "AWS::EC2::KeyPair::KeyName"
+    }
+  },
+
+  "Mappings": {
+    "AWSRegionArch2AMI": {
+      "us-east-1": {
+        "HVM64": "ami-02dfbd4ff395f2a1b",
+        "HVMG2": "NOT_SUPPORTED"
+      }
+    }
+  },
+
+  "Resources": {
+    "InstanceSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Enable SSH access via port 22 and HTTP via port 80",
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 22,
+            "ToPort": 22,
+            "CidrIp": {
+              "Ref": "SSHLocation"
+            }
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 80,
+            "ToPort": 80,
+            "CidrIp": "0.0.0.0/0"
+          }
+        ]
+      }
+    },
+
+    "WordPressLaunchTemplate": {
+      "Type": "AWS::EC2::LaunchTemplate",
+      "Properties": {
+        "LaunchTemplateName": "Wordpress-EC2-AL",
+        "LaunchTemplateData": {
+          "ImageId": {
+            "Fn::FindInMap": [
+              "AWSRegionArch2AMI",
+              {
+                "Ref": "AWS::Region"
+              },
+              "HVM64"
+            ]
+          },
+          "InstanceType": {
+            "Ref": "InstanceType"
+          },
+          "KeyName": {
+            "Ref": "KeyName"
+          },
+          "SecurityGroupIds": [
+            {
+              "Fn::GetAtt": [
+                "InstanceSecurityGroup",
+                "GroupId"
+              ]
+            }
+          ],
+          "UserData": {
+            "Fn::Base64": {
+              "Fn::Join": [
+                "\n",
+                [
+                  "#!/bin/bash -xe",
+                  "yum update -y",
+                  "",
+                  "# Install Apache, PHP, MariaDB",
+                  "yum install -y httpd php php-mysqlnd mariadb105-server wget tar",
+                  "",
+                  "# Start and enable services",
+                  "systemctl enable httpd",
+                  "systemctl start httpd",
+                  "systemctl enable mariadb",
+                  "systemctl start mariadb",
+                  "",
+                  "# Download WordPress",
+                  "cd /tmp",
+                  "wget https://wordpress.org/latest.tar.gz",
+                  "tar -xzf latest.tar.gz",
+                  "",
+                  "# Clean default web root",
+                  "rm -rf /var/www/html/*",
+                  "",
+                  "# Copy WordPress files to web root",
+                  "cp -r wordpress/* /var/www/html/",
+                  "",
+                  "# Set permissions",
+                  "chown -R apache:apache /var/www/html/",
+                  "chmod -R 755 /var/www/html/",
+                  "",
+                  "# Ensure uploads directory exists",
+                  "mkdir -p /var/www/html/wp-content/uploads",
+                  "chown -R apache:apache /var/www/html/wp-content",
+                  "",
+                  "# Restart Apache",
+                  "systemctl restart httpd"
+                ]
+              ]
+            }
+          },
+          "TagSpecifications": [
+            {
+              "ResourceType": "instance",
+              "Tags": [
+                {
+                  "Key": "Name",
+                  "Value": "Wordpress-EC2-AL"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+
+    "WordPressASG": {
+      "Type": "AWS::AutoScaling::AutoScalingGroup",
+      "Properties": {
+        "AutoScalingGroupName": "WordPressASG",
+        "AvailabilityZones": {
+          "Fn::GetAZs": ""
+        },
+        "MinSize": "3",
+        "MaxSize": "9",
+        "DesiredCapacity": "3",
+        "HealthCheckGracePeriod": 10,
+        "DefaultInstanceWarmup": 5,
+        "LaunchTemplate": {
+          "LaunchTemplateId": {
+            "Ref": "WordPressLaunchTemplate"
+          },
+          "Version": {
+            "Fn::GetAtt": [
+              "WordPressLaunchTemplate",
+              "LatestVersionNumber"
+            ]
+          }
+        },
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "WordPressASG",
+            "PropagateAtLaunch": true
+          }
+        ]
+      }
+    },
+
+    "WordPressCpuTargetTrackingPolicy": {
+      "Type": "AWS::AutoScaling::ScalingPolicy",
+      "Properties": {
+        "AutoScalingGroupName": {
+          "Ref": "WordPressASG"
+        },
+        "PolicyType": "TargetTrackingScaling",
+        "EstimatedInstanceWarmup": 5,
+        "TargetTrackingConfiguration": {
+          "PredefinedMetricSpecification": {
+            "PredefinedMetricType": "ASGAverageCPUUtilization"
+          },
+          "TargetValue": 75
+        }
+      }
+    },
+
+    "WordPressSchedulingStart": {
+      "Type": "AWS::AutoScaling::ScheduledAction",
+      "Properties": {
+        "AutoScalingGroupName": {
+          "Ref": "WordPressASG"
+        },
+        "ScheduledActionName": "WordPress Start 9 AM Paris",
+        "MinSize": 3,
+        "MaxSize": 9,
+        "DesiredCapacity": 3,
+        "Recurrence": "0 9 * * *",
+        "TimeZone": "Europe/Paris"
+      }
+    },
+
+    "WordPressSchedulingStop": {
+      "Type": "AWS::AutoScaling::ScheduledAction",
+      "Properties": {
+        "AutoScalingGroupName": {
+          "Ref": "WordPressASG"
+        },
+        "ScheduledActionName": "WordPress Stop 6 PM Paris",
+        "MinSize": 0,
+        "MaxSize": 0,
+        "DesiredCapacity": 0,
+        "Recurrence": "0 18 * * *",
+        "TimeZone": "Europe/Paris"
+      }
+    }
+  },
+
+  "Outputs": {
+    "LaunchTemplateId": {
+      "Description": "Launch Template ID",
+      "Value": {
+        "Ref": "WordPressLaunchTemplate"
+      }
+    },
+    "LaunchTemplateLatestVersionNumber": {
+      "Description": "Latest version number of the Launch Template",
+      "Value": {
+        "Fn::GetAtt": [
+          "WordPressLaunchTemplate",
+          "LatestVersionNumber"
+        ]
+      }
+    },
+    "SecurityGroupId": {
+      "Description": "Security Group Id for EC2 instances",
+      "Value": {
+        "Fn::GetAtt": [
+          "InstanceSecurityGroup",
+          "GroupId"
+        ]
+      }
+    },
+    "AutoScalingGroupName": {
+      "Description": "Auto Scaling Group name",
+      "Value": {
+        "Ref": "WordPressASG"
+      }
+    }
+  }
+}
