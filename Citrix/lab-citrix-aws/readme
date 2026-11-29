@@ -1,0 +1,5 @@
+# Lab Citrix DaaS sur AWS - Architecture 100% Privée
+
+Déploiement d'une infrastructure Citrix Virtual Apps and Desktops (DaaS) sur AWS avec Terraform, sans exposer aucun port sur Internet.
+
+## Architecture
